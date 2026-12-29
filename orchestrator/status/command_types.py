@@ -10,7 +10,10 @@ CONTAINER_ACTIONS = ("start", "stop", "restart")
 #: ``systemctl reboot|poweroff`` -- the whole host.
 POWER_ACTIONS = ("reboot", "poweroff")
 
-ALL = (LOGS, *CONTAINER_ACTIONS, *POWER_ACTIONS)
+#: ``systemctl start`` of the backup unit named in the config.
+BACKUP = "backup"
+
+ALL = (LOGS, *CONTAINER_ACTIONS, *POWER_ACTIONS, BACKUP)
 
 #: What runs unless the config says otherwise: reading logs, changing nothing.
 DEFAULT_ALLOWED = (LOGS,)

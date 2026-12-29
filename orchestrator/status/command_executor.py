@@ -7,8 +7,9 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Collection, Mapping, Set
 
+from orchestrator.status.backup_control import BackupControl
 from orchestrator.status.collectors.log_fetcher import LogFetcher
-from orchestrator.status.command_types import ALL, CONTAINER_ACTIONS, DEFAULT_ALLOWED, LOGS, POWER_ACTIONS
+from orchestrator.status.command_types import ALL, BACKUP, CONTAINER_ACTIONS, DEFAULT_ALLOWED, LOGS, POWER_ACTIONS
 from orchestrator.status.container_control import ContainerControl
 from orchestrator.status.power_control import PowerControl
 
@@ -48,6 +49,7 @@ class CommandExecutor:
         allowed: Collection[str] = DEFAULT_ALLOWED,
         containers: ContainerControl | None = None,
         power: PowerControl | None = None,
+        backup: BackupControl | None = None,
     ) -> None:
         self._fetcher = fetcher
         self._known = known_containers
@@ -56,6 +58,7 @@ class CommandExecutor:
         self._allowed = frozenset(allowed)
         self._containers = containers
         self._power = power
+        self._backup = backup
         self._log = logging.getLogger(self.__class__.__name__)
 
     def execute(self, command: Mapping[str, object]) -> Outcome:
@@ -67,6 +70,12 @@ class CommandExecutor:
 
         if kind in POWER_ACTIONS:
             return self._power_action(kind)
+
+        if kind == BACKUP:
+            # Nothing in the command says what to start: the config does.
+            if self._backup is None:
+                return self._refused("the backup is not set up")
+            return Outcome(self._backup.run())
 
         container = command.get("container")
         if not isinstance(container, str) or not CONTAINER_NAME.match(container):

@@ -72,6 +72,17 @@ class StatusConfigTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 self._enabled(allowed_commands=bad)
 
+    def test_a_backup_needs_the_service_it_starts(self) -> None:
+        self.assertIsNone(self._enabled().backup_unit)
+        config = self._enabled(allowed_commands=["logs", "backup"], backup_unit="server0-backup.service")
+        self.assertEqual("server0-backup.service", config.backup_unit)
+
+        with self.assertRaisesRegex(ConfigError, "backup_unit must name the service"):
+            self._enabled(allowed_commands=["backup"])
+        for bad in ("--now", "backup", "a b.service", "../x.service", "reboot.target", "-x.service", 5):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                self._enabled(allowed_commands=["backup"], backup_unit=bad)
+
     def test_container_actions_get_a_bounded_timeout(self) -> None:
         self.assertEqual(120, self._enabled().container_action_timeout_seconds)
         with self.assertRaises(ConfigError):
