@@ -308,6 +308,7 @@ allow more in `allowed_commands`:
 | `logs` | `docker logs --timestamps --tail <n> [--since <t>] <container>` |
 | `start`, `stop`, `restart` | `docker start/stop/restart <container>` |
 | `reboot`, `poweroff` | `systemctl reboot/poweroff` |
+| `backup` | `systemctl start --no-block <backup_unit>`: the host's own backup |
 
 **Security model.**
 
@@ -326,6 +327,11 @@ allow more in `allowed_commands`:
 - **The answer comes before the reboot.** A reboot or shutdown is answered
   "accepted" first. It runs three seconds later, and only if the API took
   that answer, meaning a dashboard request was still waiting for it.
+- **The backup is named here.** The `backup` command carries no name: it starts
+  the service in `backup_unit` and nothing else. It is refused while that
+  service runs and for ten minutes after it ended. systemd remembers the end
+  only of a service that something refers to, such as its timer; without one,
+  the ten minutes count from the last start asked for here.
 - **Logged.** Every request is logged with its outcome.
 - **No proxies.** Proxy environment variables are ignored.
 
@@ -387,9 +393,10 @@ from `vcgencmd`, with a sysfs fallback.
 | `vcgencmd_executable` | `"vcgencmd"` | |
 | `max_log_lines` | `5000` | Upper bound for one log request |
 | `max_log_bytes` | `2000000` | Size cap for one log result |
-| `allowed_commands` | `["logs"]` | What the dashboard may ask for: any of `logs`, `start`, `stop`, `restart`, `reboot`, `poweroff`. An empty list allows nothing |
+| `allowed_commands` | `["logs"]` | What the dashboard may ask for: any of `logs`, `start`, `stop`, `restart`, `reboot`, `poweroff`, `backup`. An empty list allows nothing |
 | `container_action_timeout_seconds` | `120` | Upper bound for one `docker start/stop/restart` (10–900) |
-| `systemctl_executable` | `"systemctl"` | Used for `reboot` and `poweroff` |
+| `systemctl_executable` | `"systemctl"` | Used for `reboot`, `poweroff` and `backup` |
+| `backup_unit` | none | The systemd service that `backup` starts, e.g. `"server0-backup.service"`. Required when `backup` is allowed |
 
 When the API is unreachable, each channel logs its first failure, a reminder
 every ten minutes, and a line when it recovers -- not one warning per attempt.

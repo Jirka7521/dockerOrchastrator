@@ -12,6 +12,7 @@ from typing import Callable, Dict, List, Set, Tuple
 
 from orchestrator.docker_cli.docker_command import DockerCommand
 from orchestrator.errors import ConfigError, OrchestratorError
+from orchestrator.status.backup_control import BackupControl
 from orchestrator.status.collectors.block_device_resolver import BlockDeviceResolver
 from orchestrator.status.collectors.connectivity_collector import ConnectivityCollector
 from orchestrator.status.collectors.container_collector import ContainerCollector
@@ -122,6 +123,7 @@ class StatusReporter:
             allowed=config.allowed_commands,
             containers=ContainerControl(self._command, config.container_action_timeout_seconds),
             power=self._power or PowerControl(config.systemctl_executable),
+            backup=BackupControl(config.backup_unit, config.systemctl_executable) if config.backup_unit else None,
         )
 
         self._stop = threading.Event()

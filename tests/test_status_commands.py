@@ -8,6 +8,7 @@ import threading
 import unittest
 from typing import List, Sequence
 
+from orchestrator.status.backup_control import BackupControl
 from orchestrator.status.collectors.log_fetcher import LogFetcher
 from orchestrator.status.command_executor import CommandExecutor
 from orchestrator.status.command_types import ALL
@@ -34,6 +35,29 @@ def fake_power(systemctl: FakeSystemctl, executable: str = sys.executable) -> Po
     """Power control whose "systemctl" is a fake, with no delay. ``executable``
     only has to exist for the pre-check; it is never run."""
     return PowerControl(executable=executable, runner=systemctl, sleeper=lambda _seconds: None)
+
+
+UNIT = "nightly-backup.service"
+
+
+class FakeBackupUnit:
+    """A systemctl that knows one service: answers ``show``, records ``start``."""
+
+    def __init__(self, active: str = "inactive", load: str = "loaded", ended: float = 0, start: int = 0) -> None:
+        self.shown = f"LoadState={load}\nActiveState={active}\nExecMainExitTimestampMonotonic={int(ended * 1_000_000)}\n"
+        self.start = start
+        self.calls: List[List[str]] = []
+
+    def __call__(self, args: Sequence[str]) -> subprocess.CompletedProcess:
+        self.calls.append(list(args))
+        if args[1] == "show":
+            return subprocess.CompletedProcess(list(args), 0, self.shown, "")
+        return subprocess.CompletedProcess(list(args), self.start, "", "Access denied" if self.start else "")
+
+    @property
+    def started(self) -> List[List[str]]:
+        return [call for call in self.calls if call[1] == "start"]
+
 
 STDOUT = (
     "2026-10-03T19:30:00.000000001Z first\n"
@@ -105,7 +129,7 @@ class CommandExecutorTests(unittest.TestCase):
         self.assertEqual("hello", result["lines"][0]["text"])
 
     def test_only_logs_run_unless_the_config_allows_more(self) -> None:
-        for kind in ("start", "stop", "restart", "reboot", "poweroff"):
+        for kind in ("start", "stop", "restart", "reboot", "poweroff", "backup"):
             with self.subTest(kind=kind):
                 error = self._refused({"type": kind, "container": "temp-fe"})
                 self.assertIn("not in status_reporter.allowed_commands", error)
@@ -187,6 +211,78 @@ class CommandExecutorTests(unittest.TestCase):
 
         self.assertEqual("5000", self.command.calls[0][3])
         self.assertEqual("1", self.command.calls[1][3])
+
+    def test_a_backup_is_refused_until_a_unit_is_named(self) -> None:
+        self.assertIn("not set up", self._refused({"type": "backup"}, self._allowing_everything()))
+
+    def test_a_backup_starts_the_configured_unit_whatever_the_command_says(self) -> None:
+        systemctl = FakeBackupUnit()
+        executor = CommandExecutor(
+            LogFetcher(self.command, max_lines=10, max_bytes=1000), known_containers=set, max_lines=10,
+            allowed=("backup",), backup=BackupControl(UNIT, runner=systemctl),
+        )
+
+        outcome = executor.execute({"type": "backup", "container": "ssh.service", "unit": "ssh.service"})
+
+        self.assertEqual({"ok": True, "error": None, "truncated": False, "lines": []}, outcome.result)
+        self.assertIsNone(outcome.after_delivery)
+        self.assertEqual([["systemctl", "start", "--no-block", "--", UNIT]], systemctl.started)
+        self.assertEqual([], self.command.calls)
+
+
+class BackupControlTests(unittest.TestCase):
+    def _run(self, systemctl: FakeBackupUnit, now: float = 10_000.0) -> dict:
+        return BackupControl(UNIT, runner=systemctl, clock=lambda: now).run()
+
+    def _refused(self, systemctl: FakeBackupUnit, now: float = 10_000.0) -> str:
+        result = self._run(systemctl, now)
+        self.assertFalse(result["ok"])
+        self.assertEqual([], systemctl.started)
+        return result["error"]
+
+    def test_one_that_runs_is_left_alone(self) -> None:
+        for active in ("activating", "active", "deactivating", "reloading"):
+            with self.subTest(active=active):
+                self.assertIn("already running", self._refused(FakeBackupUnit(active)))
+
+    def test_there_is_a_pause_after_each_run_good_or_bad(self) -> None:
+        for active in ("inactive", "failed"):
+            with self.subTest(active=active):
+                self.assertIn("less than 10 minutes ago", self._refused(FakeBackupUnit(active, ended=9_500)))
+                self.assertTrue(self._run(FakeBackupUnit(active, ended=9_399))["ok"])
+
+    def test_the_first_run_after_a_start_of_the_host_needs_no_pause(self) -> None:
+        self.assertTrue(self._run(FakeBackupUnit(ended=0), now=60.0)["ok"])
+
+    def test_the_pause_holds_even_if_systemd_forgot_the_last_run(self) -> None:
+        now = [10_000.0]
+        systemctl = FakeBackupUnit(ended=0)
+        control = BackupControl(UNIT, runner=systemctl, clock=lambda: now[0])
+
+        self.assertTrue(control.run()["ok"])
+        now[0] += 599
+        self.assertIn("less than 10 minutes ago", control.run()["error"])
+        now[0] += 1
+        self.assertTrue(control.run()["ok"])
+        self.assertEqual(2, len(systemctl.started))
+
+    def test_a_unit_that_does_not_exist_is_named(self) -> None:
+        self.assertIn(f"{UNIT} is not installed", self._refused(FakeBackupUnit(load="not-found")))
+
+    def test_a_systemctl_that_fails_says_why(self) -> None:
+        result = self._run(FakeBackupUnit(start=4))
+        self.assertEqual((False, "systemctl start failed: Access denied"), (result["ok"], result["error"]))
+
+        silent = FakeBackupUnit()
+        silent.shown = ""
+        self.assertIn("did not report", self._refused(silent))
+
+    def test_a_systemctl_that_does_not_answer_or_exist_is_an_answer_too(self) -> None:
+        def hangs(args: Sequence[str]) -> subprocess.CompletedProcess:
+            raise subprocess.TimeoutExpired(list(args), 8)
+
+        self.assertIn("timed out", BackupControl(UNIT, runner=hangs).run()["error"])
+        self.assertFalse(BackupControl(UNIT, executable="definitely-not-installed-systemctl").run()["ok"])
 
 
 if __name__ == "__main__":

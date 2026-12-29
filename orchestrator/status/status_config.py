@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from orchestrator.config.field_reader import FieldReader
 from orchestrator.errors import ConfigError
 from orchestrator.status.command_types import ALL as COMMAND_TYPES
-from orchestrator.status.command_types import DEFAULT_ALLOWED
+from orchestrator.status.command_types import BACKUP, DEFAULT_ALLOWED
 
 KNOWN_KEYS = (
     "enabled",
@@ -37,10 +37,14 @@ KNOWN_KEYS = (
     "allowed_commands",
     "container_action_timeout_seconds",
     "systemctl_executable",
+    "backup_unit",
 )
 
 #: Host names and IP literals -- what may be handed to ping and getaddrinfo.
 _HOST_PATTERN = re.compile(r"^[A-Za-z0-9.:-]{1,253}$")
+
+#: A systemd service, and never something systemctl could take for an option.
+_SERVICE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,200}\.service$")
 
 #: HMAC-SHA256 gains nothing above its block size and loses everything below 32 bytes.
 MINIMUM_KEY_BYTES = 32
@@ -83,6 +87,8 @@ class StatusReporterConfig:
     allowed_commands: Tuple[str, ...] = DEFAULT_ALLOWED
     container_action_timeout_seconds: float = 120.0
     systemctl_executable: str = "systemctl"
+    #: The service that ``backup`` starts. Needed once that command is allowed.
+    backup_unit: str | None = None
 
     # ------------------------------------------------------------------ build
 
@@ -117,6 +123,12 @@ class StatusReporterConfig:
                 for index, item in enumerate(reader.sequence("allowed_commands", list(defaults.allowed_commands)))
             )
         )
+
+        backup_unit = reader.optional_text("backup_unit")
+        if backup_unit is not None and not _SERVICE_PATTERN.fullmatch(backup_unit):
+            raise ConfigError(f"{path}.backup_unit must be the name of a systemd service, ending in .service")
+        if BACKUP in allowed and backup_unit is None:
+            raise ConfigError(f"{path}.allowed_commands has {BACKUP!r}, so {path}.backup_unit must name the service to start")
 
         return StatusReporterConfig(
             enabled=True,
@@ -156,6 +168,7 @@ class StatusReporterConfig:
                 "container_action_timeout_seconds", defaults.container_action_timeout_seconds, minimum=10, maximum=900
             ),
             systemctl_executable=reader.text("systemctl_executable", defaults.systemctl_executable),
+            backup_unit=backup_unit,
         )
 
     # --------------------------------------------------------------- key file
